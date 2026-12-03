@@ -2,8 +2,8 @@
 * LCF lower-tail Pareto: eyeball tests (2023), coefficient tables and coef plots
 *
 * Run after create_LCF_consumption.do. Sample: interview years 2011-2023, reference
-* person aged 19-79 and nonzero food spending (as in pareto_LCF.R), cons_annual >= 1000
-* and nonzero spending on the category (as in create_LCF_pareto.do).
+* person aged 19-79 and nonzero food spending (as in pareto_LCF.R), and nonzero spending
+* on the category (as in create_LCF_pareto.do).
 * Estimator of create_LCF_pareto.do: weighted reg of ln(CDF) on ln(x) over percentiles <= 5 or <= 10
 * (unweighted percentiles, as xtile does).
 *
@@ -76,9 +76,6 @@ keep if inrange(int_year, 2011, 2023)
 keep if inrange(p396p, 19, 79)
 drop if c_food == 0 | missing(c_food)
 tab int_year
-
-** outliers
-drop if cons_annual < 1000
 
 gen double cons_food    = c_food
 gen double cons_housing = c_housing

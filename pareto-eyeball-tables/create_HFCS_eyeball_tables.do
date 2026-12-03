@@ -4,9 +4,9 @@
 * Reads $RAW/HFCS_final.dta directly (as create_HFCS_pareto.do does). Rescaled and
 * reweighted data only (_adj_wid variables, w_hfcs_wid); donations are never adjusted.
 * Sample: reference person aged 19-80 and nonzero food at home (pareto_HFCS_waves.R),
-* total consumption >= 1000, and nonzero spending on the category.
-* Estimator: weighted reg of ln(CDF) on ln(x) over percentiles <= t (unweighted
-* percentiles, as xtile does), t set in local thresholds.
+* and nonzero spending on the category.
+* Estimator: weighted reg of ln(CDF) on ln(x) over percentiles <= t of the same
+* _adj_wid variable (as xtile does), t set in local thresholds.
 *
 * Produces ONLY, for each aggregation (base, agg):
 *   $FIG/eyeball_HFCS_<agg>_<category>_<eye_year>.png   one per category
@@ -35,7 +35,6 @@ cap mkdir "$TAB"
 local years 2014 2017 2021 2023
 local eye_year = 2023          // wave shown in the eyeball tests
 local thresholds 5 10          // percentile(s) used: integers 1-99, ascending, up to 4
-local min_total = 1000          // drop if total consumption is below this (EUR/year)
 local pool_imps = 0            // 0: average coefficients over implicates; 1: pool them
 local data   "HFCS"
 local place  "Germany"
@@ -113,14 +112,6 @@ gen double art       = `artvar'
 gen double oth_gs    = conso_oth_gs_total`sfx'
 gen double total     = conso_total_final`sfx'
 
-** outliers. Stops if the rule bites on many households: 1000 assumes EUR per YEAR
-count if total < `min_total'
-if r(N) > 0.05*_N {
-    di as error "total < `min_total' for more than 5% of obs: check the units of conso_total_final"
-    exit 459
-}
-drop if total < `min_total'
-
 drop if missing(wt) | wt <= 0
 
 gen double a_food     = food_home
@@ -169,7 +160,7 @@ foreach agg in base agg {
                 gen double ln_x   = ln(`var')
                 gen double ln_cdf = ln(cdf)
 
-                * upper bounds of the bottom t percent (same cut-offs as xtile, n(100))
+                * upper bounds of the bottom t percent of the rescaled variable (as xtile, n(100))
                 _pctile `var', p(`thresholds')
                 * tail flags straight from r(): a local would round the cut-off and can drop
                 * households tied at it. The c locals only position the vertical lines
