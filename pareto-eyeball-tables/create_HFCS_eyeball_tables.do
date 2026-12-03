@@ -1,18 +1,17 @@
 //------------------------------------------------------------------------------
-* HFCS (Germany) lower-tail Pareto: eyeball tests (2023), coefficient tables and
-* coef plots. Same code and estimator as create_LCF_eyeball_tables.do: weighted reg
-* of ln(CDF) on ln(x) over percentiles <= 5 or <= 10 (unweighted percentiles).
+* HFCS (Germany) lower-tail Pareto: eyeball tests, coefficient tables, coef plots
 *
-* Input: the cleaned files pareto_HFCS_waves.R exports,
-*   $ROOT/output/wave_<year>/stata_hfcs_clean_DE_<year>.dta
-* (reference person aged 19-80 and nonzero food at home already imposed there).
-* HFCS-specific: rescaled and reweighted data (_adj_wid, w_hfcs_wid); waves 2014, 2017, 2021, 2023; coefficients in the tables and coef
-* plots are averages over the implicates; eyeball tests use the first implicate.
+* Reads $RAW/HFCS_final.dta directly (as create_HFCS_pareto.do does). Rescaled and
+* reweighted data only (_adj_wid variables, w_hfcs_wid); donations are never adjusted.
+* Sample: reference person aged 19-80 and nonzero food at home (pareto_HFCS_waves.R),
+* total consumption >= 1000, and nonzero spending on the category.
+* Estimator: weighted reg of ln(CDF) on ln(x) over percentiles <= t (unweighted
+* percentiles, as xtile does), t set in local thresholds.
 *
-* Two aggregations x two thresholds. Produces ONLY:
-*   $FIG/eyeball_HFCS_<agg>_<category>_2023.png   one per category in each aggregation
-*   $FIG/coefplot_HFCS_<agg>_p<05|10>.png         one per aggregation-threshold combo
-*   $TAB/pareto_HFCS_<agg>_p<05|10>.tex           one per aggregation-threshold combo
+* Produces ONLY, for each aggregation (base, agg):
+*   $FIG/eyeball_HFCS_<agg>_<category>_<eye_year>.png   one per category
+*   $FIG/coefplot_HFCS_<agg>_p<t>.png                   one per threshold, all waves
+*   $TAB/pareto_HFCS_<agg>_p<t>.tex                     one per threshold, all waves
 //------------------------------------------------------------------------------
 
 args root                   // optional: do create_HFCS_eyeball_tables.do "C:/other/root"
@@ -25,6 +24,7 @@ set sortseed 20231109       // cumul splits ties by sort order: make that reprod
 
 global ROOT = "C:/Users/G1SAM03/FRBC Dropbox/Sam Moore/Nico/HFCS_pareto"
 if `"`root'"' != "" global ROOT = `"`root'"'
+global RAW   = "$ROOT/raw"
 global FIG   = "$ROOT/figures"
 global TAB   = "$ROOT/tables"
 cap mkdir "$FIG"
@@ -33,8 +33,10 @@ cap mkdir "$TAB"
 ** switches
 
 local years 2014 2017 2021 2023
-local eye_year = 2023
-local min_total = 1000      // drop if total consumption is below this (EUR/year), as in the LCF
+local eye_year = 2023          // wave shown in the eyeball tests
+local thresholds 5 10          // percentile(s) used: integers 1-99, ascending, up to 4
+local min_total = 1000          // drop if total consumption is below this (EUR/year)
+local pool_imps = 0            // 0: average coefficients over implicates; 1: pool them
 local data   "HFCS"
 local place  "Germany"
 local cur    "EUR"
@@ -71,28 +73,45 @@ local aggname_agg  "food, housing, other and total"
 //------------------------------------------------------------------------------
 
 tempfile clean coefs
-local first = 1
+
+use "$RAW/HFCS_final.dta", clear
+keep if sa0100 == "DE"
+gen byte _wave = 0
 foreach year of local years {
-    use "$ROOT/output/wave_`year'/stata_hfcs_clean_DE_`year'.dta", clear
-    * explicit names: abbreviations would also match the _adj and _adj_wid versions
-    cap confirm string variable sa0010
-    if _rc gen str40 hhid = string(sa0010, "%15.0f")
-    else   gen str40 hhid = sa0010
-    gen int    imp = im0100
-    gen double wt  = `wv'
-    gen double food_home = conso_food_home`sfx'
-    gen double utilities = conso_utilities`sfx'
-    gen double housing   = conso_housing`sfx'
-    gen double donations = conso_donations`sfx'
-    gen double vehicle   = conso_flow_vehicle`sfx'
-    gen double art       = conso_art`sfx'
-    gen double oth_gs    = conso_oth_gs`sfx'
-    gen double total     = conso_total_final`sfx'
-    keep hhid year imp wt `vars_base'
-    if !`first' append using `clean'
-    save `clean', replace
-    local first = 0
+    count if year == `year'
+    if r(N) == 0 {
+        di as error "wave `year' not found for DE in HFCS_final.dta"
+        exit 459
+    }
+    replace _wave = 1 if year == `year'
 }
+keep if _wave
+
+** sample selection (pareto_HFCS_waves.R): age and nonzero food at home
+cap destring ra0300 im0100, replace
+keep if inrange(ra0300, 19, 80)
+drop if conso_food_home == 0 | missing(conso_food_home)
+tab year
+
+** the art variable is abbreviated in the .dta: find its full name
+ds conso_flow_art_valuab*`sfx'
+local artvar `r(varlist)'
+if `: word count `artvar'' != 1 {
+    di as error "expected one conso_flow_art_valuab*`sfx' variable, found: `artvar'"
+    exit 459
+}
+
+gen int    imp = im0100
+if `pool_imps' replace imp = 1
+gen double wt  = `wv'
+gen double food_home = conso_food_home`sfx'
+gen double utilities = conso_utilities`sfx'
+gen double housing   = rent`sfx' + imputed_rent`sfx'
+gen double donations = conso_donations            // never adjusted
+gen double vehicle   = conso_flow_vehicle`sfx'
+gen double art       = `artvar'
+gen double oth_gs    = conso_oth_gs_total`sfx'
+gen double total     = conso_total_final`sfx'
 
 ** outliers. Stops if the rule bites on many households: 1000 assumes EUR per YEAR
 count if total < `min_total'
@@ -104,19 +123,19 @@ drop if total < `min_total'
 
 drop if missing(wt) | wt <= 0
 
-gen double a_food    = food_home
+gen double a_food     = food_home
 egen double a_housing = rowtotal(housing utilities), missing
 egen double a_other   = rowtotal(donations vehicle art oth_gs), missing
-gen double a_total   = total
+gen double a_total    = total
 
 ** check: do the parts add up to the total?
 gen double _gap = (a_food + a_housing + a_other)/a_total - 1
 di as text "Relative gap, food + housing + other vs total:"
 sum _gap, detail
-drop _gap
 
-sort year imp hhid
-save `clean', replace
+sort year im0100 sa0010
+keep year imp wt `vars_base' `vars_agg'
+save `clean'
 
 //------------------------------------------------------------------------------
 ** Coefficients for all years, eyeball tests for `eye_year'
@@ -124,6 +143,10 @@ save `clean', replace
 
 tempname post
 postfile `post' str4 agg str20 var int pos int year int imp int thr double coef using `coefs'
+
+local nt   : word count `thresholds'
+local tmax : word `nt' of `thresholds'
+local colors `" "42 120 214" "235 104 52" "27 135 90" "120 70 160" "'
 
 levelsof imp, local(imps)
 local imp1 : word 1 of `imps'
@@ -135,7 +158,7 @@ foreach agg in base agg {
         foreach year of local years {
             foreach imp of local imps {
 
-                use hhid year imp wt `var' if year == `year' & imp == `imp' & `var' != 0 ///
+                use year imp wt `var' if year == `year' & imp == `imp' & `var' != 0 ///
                     & !missing(`var') using `clean', clear
                 if _N == 0 {
                     di as error "no observations: `var' `year' `imp'"
@@ -146,16 +169,18 @@ foreach agg in base agg {
                 gen double ln_x   = ln(`var')
                 gen double ln_cdf = ln(cdf)
 
-                * upper bounds of the bottom 5 and 10 percent (same cut-offs as xtile, n(100))
-                _pctile `var', p(5 10)
+                * upper bounds of the bottom t percent (same cut-offs as xtile, n(100))
+                _pctile `var', p(`thresholds')
                 * tail flags straight from r(): a local would round the cut-off and can drop
-                * households tied at it. c5 and c10 only position the vertical lines
-                gen byte tail5  = `var' <= r(r1)
-                gen byte tail10 = `var' <= r(r2)
-                local c5  = r(r1)
-                local c10 = r(r2)
+                * households tied at it. The c locals only position the vertical lines
+                local j = 0
+                foreach t of local thresholds {
+                    local ++j
+                    gen byte tail`t' = `var' <= r(r`j')
+                    local c`t' = r(r`j')
+                }
 
-                foreach t in 5 10 {
+                foreach t of local thresholds {
                     local a`t' = .
                     local b`t' = .
                     cap reg ln_cdf ln_x [aw = wt] if tail`t'
@@ -169,20 +194,24 @@ foreach agg in base agg {
                 }
 
                 if `year' != `eye_year' | `imp' != `imp1' continue
-                if missing(`b5', `b10') {
+                local anymiss = 0
+                foreach t of local thresholds {
+                    if missing(`b`t'') local anymiss = 1
+                }
+                if `anymiss' {
                     di as error "no eyeball test for `var': slope not estimated"
                     continue
                 }
 
-                * ---- eyeball test: whole distribution (left), bottom 10% (right) ----
+                * ---- eyeball test: whole distribution (left), bottom `tmax'% (right) ----
                 qui keep if `var' > 0
                 foreach panel in whole bottom {
 
                     local cond ""
                     local ttl "Whole distribution"
                     if "`panel'" == "bottom" {
-                        local cond "if tail10"
-                        local ttl "Bottom 10%"
+                        local cond "if tail`tmax'"
+                        local ttl "Bottom `tmax'%"
                     }
                     qui sum `var' `cond'
                     local xlo  = r(min)
@@ -213,7 +242,7 @@ foreach agg in base agg {
                     }
 
                     * fitted lines: straight in log-log, so two end points are enough
-                    foreach t in 5 10 {
+                    foreach t of local thresholds {
                         local fxl = max(`xlo',  exp((ln(`ylo') - `a`t'')/`b`t''))
                         local fxr = min(`xend', exp((ln(`yhi') - `a`t'')/`b`t''))
                         local fyl = exp(`a`t'' + `b`t''*ln(`fxl'))
@@ -223,18 +252,29 @@ foreach agg in base agg {
                         local s`t' = trim("`s`t''")
                     }
 
-                    twoway (scatter cdf `var' `cond', msymbol(Oh) msize(vsmall) mcolor(gs9))   ///
-                        (pci `ylo' `c5'  `yhi' `c5',  lcolor("42 120 214") lpattern(shortdash) lwidth(medthick)) ///
-                        (pci `ylo' `c10' `yhi' `c10', lcolor("235 104 52") lpattern(dash) lwidth(medthick)) ///
-                        (pci `fit5',  lcolor("42 120 214") lpattern(solid) lwidth(medthick))   ///
-                        (pci `fit10', lcolor("235 104 52") lpattern(solid) lwidth(medthick)),  ///
+                    local lines ""
+                    local fits ""
+                    local leg1 ""
+                    local leg2 ""
+                    local j = 0
+                    foreach t of local thresholds {
+                        local ++j
+                        local col : word `j' of `colors'
+                        local pat : word `j' of shortdash dash longdash dash_dot
+                        local lines `"`lines' (pci `ylo' `c`t'' `yhi' `c`t'', lcolor("`col'") lpattern(`pat') lwidth(medthick))"'
+                        local fits  `"`fits' (pci `fit`t'', lcolor("`col'") lpattern(solid) lwidth(medthick))"'
+                        local n1 = `j' + 1
+                        local n2 = `j' + 1 + `nt'
+                        local leg1 `"`leg1' `n1' "Percentile `t'""'
+                        local leg2 `"`leg2' `n2' "Fit, bottom `t'% (slope `s`t'')""'
+                    }
+
+                    twoway (scatter cdf `var' `cond', msymbol(Oh) msize(vsmall) mcolor(gs9)) `lines' `fits', ///
                         xscale(log range(`xlo' `xend')) yscale(log)                            ///
                         xlabel(`xl', labsize(small)) ylabel(`yl', angle(0) labsize(small) glcolor(gs15)) ///
                         xtitle("`cur' per year (log scale)") ytitle("Empirical CDF (log scale)") ///
                         title("`ttl'", size(medium) color(black))                              ///
-                        legend(order(2 "5th percentile" 3 "10th percentile"                    ///
-                            4 "Fit, bottom 5% (slope `s5')" 5 "Fit, bottom 10% (slope `s10')") ///
-                            rows(2) size(small) position(6) region(lstyle(none)))              ///
+                        legend(order(`leg1' `leg2') rows(2) size(small) position(6) region(lstyle(none))) ///
                         graphregion(color(white)) plotregion(color(white)) name(g_`panel', replace) nodraw
                 }
                 graph combine g_whole g_bottom, rows(1) xsize(11) ysize(5) graphregion(color(white)) ///
@@ -266,7 +306,7 @@ foreach year of local years {
 foreach agg in base agg {
     local nv : word count `vars_`agg''
 
-    foreach t in 5 10 {
+    foreach t of local thresholds {
         local tt : display %02.0f `t'
 
         * ---- table: categories in rows, years in columns ----
